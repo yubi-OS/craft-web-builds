@@ -126,18 +126,18 @@ jobs:
       matrix:
         app:
           - { id: photocraft,     repo: photocraft,     app_ref: "aae9b7ea61195eba0c43877d59654aefdc7c5576", web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
-          - { id: vectorcraft,    repo: vectorcraft,    web_fonts: true,  craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
+          - { id: vectorcraft,    repo: vectorcraft, app_ref: "a4abbdf4af191364c3a5acb661d65843c847ab90",    web_fonts: true,  craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
           - { id: lightcraft,     repo: lightcraft,     web_fonts: true,  craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
           - { id: pdfcraft,       repo: pdfcraft,       web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
           - { id: effectcraft,    repo: effectcraft,    web_fonts: false, craft_fonts_ref: "bfcbf714e45a3ea8e98f88ab2b7971372a576414" }
           - { id: designcraft,    repo: designcraft,    web_fonts: true,  craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
-          - { id: figcraft,       repo: figcraft,       web_fonts: true,  craft_fonts_ref: "37827adc41fd165f9a9234ac40f94dbad353aa69" }
-          - { id: filmcraft,      repo: filmcraft,      web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
-          - { id: texturecraft,   repo: texturecraft,   web_fonts: true,  craft_fonts_ref: "aced4137c022f1f587624d48e81ec77e1914a9cc" }
+          - { id: figcraft,       repo: figcraft, app_ref: "ee4ddeba452d1325578c4a249b31f4c650211bf6",       web_fonts: true,  craft_fonts_ref: "0a3de2629c4138c3afc0edba320e4cd3748d5300" }
+          - { id: filmcraft,      repo: filmcraft, app_ref: "5a1dcee991cd920338c7fa9eb81d4581a9d2da61",      web_fonts: true, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
+          - { id: texturecraft,   repo: texturecraft, app_ref: "a05b554834badcc130d277a89924712728eb3d25",   web_fonts: true,  craft_fonts_ref: "aced4137c022f1f587624d48e81ec77e1914a9cc" }
           - { id: materialcraft,  repo: materialcraft,  app_ref: "7019d44f95caffa12b603b7679605fbb3ccb82e5", web_fonts: true,  craft_fonts_ref: "3d9ab3a132ed0eff457e424226a435a901da30d3" }
           - { id: wordcraft,      repo: wordcraft,      web_fonts: true,  craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
-          - { id: soundcraft,     repo: soundcraft,     web_fonts: false, craft_fonts_ref: "bfcbf714e45a3ea8e98f88ab2b7971372a576414" }
-          - { id: deckcraft,      repo: deckcraft,      web_fonts: false, craft_fonts_ref: "37827adc41fd165f9a9234ac40f94dbad353aa69" }
+          - { id: soundcraft,     repo: soundcraft, app_ref: "858074d5fa16d4a16bfa1a24f25cd7c8034adfee",     web_fonts: false, craft_fonts_ref: "bfcbf714e45a3ea8e98f88ab2b7971372a576414" }
+          - { id: deckcraft,      repo: deckcraft, app_ref: "d188f9f875820488b7f6bf67b1f32e23b11fd184",      web_fonts: false, craft_fonts_ref: "37827adc41fd165f9a9234ac40f94dbad353aa69" }
           - { id: cadcraft,       repo: cadcraft,      web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
           - { id: gridcraft,      repo: gridcraft,      web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
           - { id: craft-anything, repo: craft-anything, web_fonts: false, craft_fonts_ref: "b076417b5880bd4154bd22f00695b1d28c6bea83" }
@@ -254,7 +254,24 @@ jobs:
           echo "${PREFIX}_BUILD_SHA=${SOURCE_SHA}" >> "$GITHUB_ENV"
           echo "${PREFIX}_BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
 
+      - name: Compile VectorCraft WASM (separate from packaging)
+        if: matrix.app.id == 'vectorcraft'
+        shell: bash
+        working-directory: apps/vectorcraft-web
+        run: |
+          set -euo pipefail
+          echo "source=$(git rev-parse HEAD)"
+          free -h
+          df -h .
+          # Report elapsed time and peak memory if the process completes.
+          /usr/bin/time -v trunk build --release
+
+      - name: Package compiled VectorCraft web app
+        if: matrix.app.id == 'vectorcraft'
+        run: packaging/web/package.sh --skip-build
+
       - name: Build and package web app
+        if: matrix.app.id != 'vectorcraft'
         run: packaging/web/package.sh
 
       - name: Stage package, unpacked site, and build metadata
@@ -349,6 +366,7 @@ jobs:
           set -euo pipefail
           rm -rf dist/all/site
           jq -s 'sort_by(.app)' dist/all/*.json > dist/all/manifest.json
+          jq -e 'map(.app) == ["cadcraft","craft-anything","deckcraft","designcraft","effectcraft","figcraft","filmcraft","gridcraft","lightcraft","materialcraft","pdfcraft","photocraft","soundcraft","texturecraft","vectorcraft","wordcraft"]' dist/all/manifest.json
           ls -lh dist/all/
 
       - name: Upload complete suite

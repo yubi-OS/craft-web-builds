@@ -107,6 +107,16 @@ if app_id == "pdfcraft":
 with open(entry_rs, "w", encoding="utf-8") as f:
     f.write(entry_src)
 
+def replace_hook(source: str, old: str, new: str, marker: str) -> str:
+    # Fail at overlay application rather than silently shipping an unconnected bridge.
+    if marker in source:
+        if source.count(marker) != 1:
+            raise SystemExit(f"{app_id}: duplicate universal bridge hook")
+        return source
+    if source.count(old) != 1:
+        raise SystemExit(f"{app_id}: expected exactly one native bridge anchor")
+    return source.replace(old, new, 1)
+
 web_rs = os.path.join(web_dir, "src", "web.rs")
 app_rs = os.path.join(web_dir, "src", "app.rs")
 
@@ -163,10 +173,9 @@ elif app_id == "vectorcraft" and os.path.exists(web_rs):
     # Upstream storytold/vectorcraft (>= 4306a1d) split `Host::inbox` into `OpenInboxes { dropped, picked, page }`;
     # bridge `open` requests are page-script opens, so route them to `inbox.page` (the `window.vectorcraft.openFile` inbox).
     new = new.replace("__VC_OPEN_INBOX__", "host.inbox.page.clone()" if "struct OpenInboxes" in w else "host.inbox.clone()")
-    if old in w and 'install_auto("vectorcraft")' not in w:
-        w = w.replace(old, new, 1)
-        with open(web_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+    w = replace_hook(w, old, new, 'install_auto("vectorcraft")')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "lightcraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
@@ -252,61 +261,51 @@ elif app_id == "designcraft" and os.path.exists(web_rs):
 elif app_id == "figcraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
         w = f.read()
-    old = """                    if crate::query::control(&query()) {
-                        crate::api::connect(cc.egui_ctx.clone());
+    # Keep the native page API's explicit control opt-in; install after it has connected.
+    old = """                        crate::api::connect(cc.egui_ctx.clone());
                         if let Err(e) = crate::api::install() {
                             log::error!("couldn't install window.figcraft: {e:?}");
-                        }
-                    }"""
-    new = """                    crate::api::connect(cc.egui_ctx.clone());
-                    if let Err(e) = crate::api::install() {
-                        log::error!("couldn't install window.figcraft: {e:?}");
-                    }
-                    let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("figcraft");
-                    ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });"""
-    if old in w and 'install_auto("figcraft")' not in w:
-        w = w.replace(old, new, 1)
-        with open(web_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+                        }"""
+    new = old + """
+                        let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("figcraft");
+                        ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });
+                        if ubridge.mode.is_some() {
+                            let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
+                        }"""
+    w = replace_hook(w, old, new, 'install_auto("figcraft")')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "filmcraft":
     with open(entry_rs, "r", encoding="utf-8") as f:
         w = f.read()
-    old = "api::set_sender(tx);\n                app = app.with_control(rx);"
-    new = """api::set_sender(tx);
-                app = app.with_control(rx);
+    old = "api::set_sender(tx);\n                app = app.with_intake(sender).with_control(rx);"
+    new = old + """
                 let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("filmcraft");
                 ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });
                 if ubridge.mode.is_some() {
                     let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
                 }"""
-    if old in w and 'install_auto("filmcraft")' not in w:
-        w = w.replace(old, new, 1)
-        with open(entry_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+    w = replace_hook(w, old, new, 'install_auto("filmcraft")')
+    with open(entry_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "texturecraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
         w = f.read()
-    old = "let mut app = TextureCraftApp::new(cc, session);"
-    new = """let mut app = TextureCraftApp::new(cc, session);
-                let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
-                app.control = Some(ctrl_rx);
-                let ctrl_ctx = cc.egui_ctx.clone();
-                let ubridge = crate::universal_bridge::web::UniversalBridge::install_with_channel("texturecraft", move |m, p| {
-                    let (req, rx) = texturecraft_ui_egui::ControlRequest::new(m, p);
-                    let _ = ctrl_tx.send(req);
-                    ctrl_ctx.request_repaint();
-                    rx
-                });
+    old = """                app.control = Some(ControlChannel::new(received));
+                if let Err(e) = Rc::new(PageApi::new("texturecraft", page_methods(), page_request(requests, cc.egui_ctx.clone()))).install() {
+                    log::warn!("couldn't install window.texturecraft: {e:?}");
+                }"""
+    new = old + """
+                let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("texturecraft");
                 ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });
                 if ubridge.mode.is_some() {
                     let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
                 }"""
-    if old in w and 'install_with_channel("texturecraft"' not in w:
-        w = w.replace(old, new, 1)
-        with open(web_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+    w = replace_hook(w, old, new, 'install_auto("texturecraft")')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "materialcraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
@@ -334,24 +333,33 @@ elif app_id == "materialcraft" and os.path.exists(web_rs):
 elif app_id == "soundcraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
         w = f.read()
-    old = "let app = SoundApp::new(engine, Some(player), Services::default());"
-    new = """let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
-                    let ctrl_ctx = cc.egui_ctx.clone();
-                    let ubridge = crate::universal_bridge::web::UniversalBridge::install_with_channel("soundcraft", move |m, p| {
-                        let (req, rx) = soundcraft_ui_egui::ControlRequest::new(m, p);
-                        let _ = ctrl_tx.send(req);
-                        ctrl_ctx.request_repaint();
-                        rx
-                    });
+    old = "let app = SoundApp::new(engine, Some(player), Services::default()).with_control(crate::api::install(cc.egui_ctx.clone()));"
+    new = old + """
+                    let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("soundcraft");
                     ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });
                     if ubridge.mode.is_some() {
                         let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
-                    }
-                    let app = SoundApp::new(engine, Some(player), Services::default()).with_control(ctrl_rx);"""
-    if old in w and 'install_with_channel("soundcraft"' not in w:
-        w = w.replace(old, new, 1)
-        with open(web_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+                    }"""
+    w = replace_hook(w, old, new, 'install_auto("soundcraft")')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
+
+elif app_id == "deckcraft" and os.path.exists(web_rs):
+    with open(web_rs, "r", encoding="utf-8") as f:
+        w = f.read()
+    old = """                        control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
+                        frame: Frame::Native,
+                        at_exit: None,
+                    };"""
+    new = old + """
+                    let ubridge = crate::universal_bridge::web::UniversalBridge::install_auto("deckcraft");
+                    ubridge.set_waker({ let c = cc.egui_ctx.clone(); move || c.request_repaint() });
+                    if ubridge.mode.is_some() {
+                        let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
+                    }"""
+    w = replace_hook(w, old, new, 'install_auto("deckcraft")')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "craft-anything" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
