@@ -180,7 +180,7 @@ elif app_id == "vectorcraft" and os.path.exists(web_rs):
 elif app_id == "lightcraft" and os.path.exists(web_rs):
     with open(web_rs, "r", encoding="utf-8") as f:
         w = f.read()
-    old = "let mut app = LightcraftApp::new(session, services).with_chinese_font(chinese_font);"
+    old = "let mut app = LightcraftApp::new(session, services).with_chinese_font(chinese_font).with_font_fetcher(Arc::new(crate::fonts::BrowserFetcher));"
     new = """let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
         let ctrl_ctx = cc.egui_ctx.clone();
         let ubridge = crate::universal_bridge::web::UniversalBridge::install_with_channel("lightcraft", move |m, p| {
@@ -193,11 +193,10 @@ elif app_id == "lightcraft" and os.path.exists(web_rs):
         if ubridge.mode.is_some() {
             let _ = ubridge.post_ready(env!("CARGO_PKG_VERSION"), None);
         }
-        let mut app = LightcraftApp::new(session, services).with_chinese_font(chinese_font).with_control(ctrl_rx);"""
-    if old in w and 'install_with_channel("lightcraft"' not in w:
-        w = w.replace(old, new, 1)
-        with open(web_rs, "w", encoding="utf-8") as f:
-            f.write(w)
+        let mut app = LightcraftApp::new(session, services).with_chinese_font(chinese_font).with_font_fetcher(Arc::new(crate::fonts::BrowserFetcher)).with_control(ctrl_rx);"""
+    w = replace_hook(w, old, new, 'install_with_channel("lightcraft"')
+    with open(web_rs, "w", encoding="utf-8") as f:
+        f.write(w)
 
 elif app_id == "effectcraft" and os.path.exists(app_rs):
     with open(app_rs, "r", encoding="utf-8") as f:
@@ -450,7 +449,7 @@ else:
 
 # Ensure packaging/web/package.sh allows >=32 MiB .wasm when universal bridge symbols are linked
 pkg_sh = os.path.join(app_root, "packaging", "web", "package.sh")
-if os.path.exists(pkg_sh):
+if os.path.exists(pkg_sh) and app_id != "texturecraft":
     with open(pkg_sh, "r", encoding="utf-8") as f:
         ps = f.read()
     if "25165824" in ps or "26214400" in ps:
