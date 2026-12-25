@@ -295,16 +295,35 @@ jobs:
           target="$RUNNER_TEMP/vectorcraft-target"
           mkdir -p "$target"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-          toolchain="$(rustc -Vv | sha256sum | cut -d' ' -f1)"
-          echo "key=vectorcraft-release-v1-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_SHA-$toolchain" >> "$GITHUB_OUTPUT"
+          (
+            echo "source=$(git rev-parse HEAD)"
+            echo "overlay=$GITHUB_SHA"
+            echo "runner=$RUNNER_OS/$RUNNER_ARCH"
+            rustc -Vv
+            sha256sum Cargo.lock .cargo/config.toml
+          ) > "$RUNNER_TEMP/vectorcraft-checkpoint-identity.txt"
+          echo "key=vectorcraft-release-target-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Restore VectorCraft release compilation checkpoint
-        if: matrix.app.id == 'vectorcraft'
-        id: vector-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Download existing VectorCraft release checkpoint on rerun
+        if: matrix.app.id == 'vectorcraft' && github.run_attempt > 1
+        id: vector-restore
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.temp }}/vectorcraft-target
-          key: ${{ steps.vector-checkpoint.outputs.key }}
+          name: ${{ steps.vector-checkpoint.outputs.key }}
+          path: ${{ runner.temp }}/vectorcraft-release-checkpoint
+
+      - name: Verify and restore same-run VectorCraft checkpoint
+        if: matrix.app.id == 'vectorcraft' && steps.vector-restore.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checkpoint="$RUNNER_TEMP/vectorcraft-release-checkpoint"
+          cmp "$RUNNER_TEMP/vectorcraft-checkpoint-identity.txt" "$checkpoint/identity.txt"
+          (cd "$checkpoint" && sha256sum -c sha256.txt)
+          test -z "$(ls -A "$CARGO_TARGET_DIR")"
+          tar --zstd -xf "$checkpoint/target.tar.zst" -C "$CARGO_TARGET_DIR"
+          test -s "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/vectorcraft-web.wasm"
 
       - name: Compile VectorCraft main release WASM before bindgen
         if: matrix.app.id == 'vectorcraft'
@@ -319,12 +338,26 @@ jobs:
           sha256sum "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/vectorcraft-web.wasm"
           du -sh "$CARGO_TARGET_DIR"
 
+      - name: Archive VectorCraft release target before optimization
+        if: matrix.app.id == 'vectorcraft' && steps.vector-restore.outcome != 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checkpoint="$RUNNER_TEMP/vectorcraft-release-checkpoint"
+          mkdir -p "$checkpoint"
+          cp "$RUNNER_TEMP/vectorcraft-checkpoint-identity.txt" "$checkpoint/identity.txt"
+          tar --use-compress-program='zstd -T2 -3' -cf "$checkpoint/target.tar.zst" -C "$CARGO_TARGET_DIR" .
+          (cd "$checkpoint" && sha256sum target.tar.zst > sha256.txt)
+
       - name: Save VectorCraft release checkpoint before optimization
-        if: matrix.app.id == 'vectorcraft' && steps.vector-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: matrix.app.id == 'vectorcraft' && steps.vector-restore.outcome != 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.temp }}/vectorcraft-target
-          key: ${{ steps.vector-checkpoint.outputs.key }}
+          name: ${{ steps.vector-checkpoint.outputs.key }}
+          path: ${{ runner.temp }}/vectorcraft-release-checkpoint/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
       - name: Compile VectorCraft plugin worker separately
         if: matrix.app.id == 'vectorcraft'
@@ -364,7 +397,7 @@ jobs:
         if: matrix.app.id == 'vectorcraft'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vectorcraft-raw-checkpoint
+          name: vectorcraft-raw-checkpoint-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vectorcraft-raw-checkpoint/
           if-no-files-found: error
           retention-days: 7
@@ -392,7 +425,7 @@ jobs:
         if: ${{ always() && matrix.app.id == 'vectorcraft' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vectorcraft-compile-diagnostic
+          name: vectorcraft-compile-diagnostic-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vectorcraft-compile.log
           if-no-files-found: warn
           retention-days: 7
