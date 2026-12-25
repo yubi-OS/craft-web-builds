@@ -402,31 +402,97 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Add bounded temporary swap on GitHub-hosted runner
+        if: matrix.app.id == 'vectorcraft'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          swap="$RUNNER_TEMP/vectorcraft-build.swap"
+          test ! -e "$swap"
+          avail="$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          test "$avail" -ge $((50 * 1024 * 1024 * 1024))
+          sudo -n install -m 0600 /dev/null "$swap"
+          sudo -n fallocate -l 32G "$swap"
+          sudo -n mkswap "$swap"
+          sudo -n swapon "$swap"
+          swapon --show
+          free -h
+
       - name: Compile VectorCraft WASM (separate from packaging)
         if: matrix.app.id == 'vectorcraft'
         shell: bash
         working-directory: apps/vectorcraft-web
         env:
           CARGO_BUILD_JOBS: "2"
-          BINARYEN_CORES: "2"
-          RAYON_NUM_THREADS: "2"
+          BINARYEN_CORES: "1"
+          RAYON_NUM_THREADS: "1"
         run: |
           set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           echo "source=$(git rev-parse HEAD)"
           free -h
           df -h .
           trunk --version
-          wasm-bindgen --version
+          # Trunk discovers these version-matched PATH binaries. Preserve its arguments,
+          # output paths, SRI, worker loader, and snippets; serialize only the actual tool calls.
+          export VECTORCRAFT_BINDGEN_REAL="$(command -v wasm-bindgen)"
+          export VECTORCRAFT_OPT_REAL="$(command -v wasm-opt)"
+          "$VECTORCRAFT_BINDGEN_REAL" --version | grep -E '^wasm-bindgen 0\.2\.129($| )'
+          "$VECTORCRAFT_OPT_REAL" --version | grep -E 'version 133($|[^0-9])'
+          command -v flock
+          wrap="$RUNNER_TEMP/vectorcraft-serial-tools"
+          mkdir "$wrap"
+          : > "$RUNNER_TEMP/vectorcraft-postprocess.events"
+          cat > "$wrap/wasm-bindgen" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          tool="$(basename "$0")"
+          case "$tool" in
+            wasm-bindgen) real="$VECTORCRAFT_BINDGEN_REAL" ;;
+            wasm-opt) real="$VECTORCRAFT_OPT_REAL" ;;
+            *) exit 64 ;;
+          esac
+          if [[ "$#" == 1 && "$1" == --version ]]; then
+            exec "$real" "$@"
+          fi
+          target=other
+          for arg in "$@"; do
+            case "$arg" in
+              --out-name=vectorcraft-web|*/vectorcraft-web_bg.wasm) target=editor ;;
+              --out-name=vectorcraft-plugin-worker|*/vectorcraft-plugin-worker_bg.wasm) target=worker ;;
+            esac
+          done
+          exec 9>"$RUNNER_TEMP/vectorcraft-postprocess.lock"
+          flock -x 9
+          printf 'start %s %s\n' "$tool" "$target" >> "$RUNNER_TEMP/vectorcraft-postprocess.events"
+          "$real" "$@"
+          printf 'pass %s %s\n' "$tool" "$target" >> "$RUNNER_TEMP/vectorcraft-postprocess.events"
+          SH
+          cp "$wrap/wasm-bindgen" "$wrap/wasm-opt"
+          chmod 0755 "$wrap/wasm-bindgen" "$wrap/wasm-opt"
+          export PATH="$wrap:$PATH"
+          test "$(command -v wasm-bindgen)" = "$wrap/wasm-bindgen"
+          test "$(command -v wasm-opt)" = "$wrap/wasm-opt"
+          wasm-bindgen --version | grep -E '^wasm-bindgen 0\.2\.129($| )'
           wasm-opt --version | grep -E 'version 133($|[^0-9])'
           # Cargo still validates freshness; both upstream WASM pipelines and optimization remain intact.
           /usr/bin/time -v trunk -v build --release 2>&1 | tee "$RUNNER_TEMP/vectorcraft-compile.log"
+          cat "$RUNNER_TEMP/vectorcraft-postprocess.events"
+          for tool in wasm-bindgen wasm-opt; do
+            for target in editor worker; do
+              test "$(grep -Fxc "pass $tool $target" "$RUNNER_TEMP/vectorcraft-postprocess.events")" -eq 1
+            done
+          done
 
       - name: Retain VectorCraft compiler diagnostic
         if: ${{ always() && matrix.app.id == 'vectorcraft' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vectorcraft-compile-diagnostic-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/vectorcraft-compile.log
+          path: |
+            ${{ runner.temp }}/vectorcraft-compile.log
+            ${{ runner.temp }}/vectorcraft-postprocess.events
           if-no-files-found: warn
           retention-days: 7
 
@@ -520,6 +586,20 @@ jobs:
           path: ${{ runner.temp }}/web-artifact/${{ matrix.app.id }}/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Remove only this build swap file
+        if: ${{ always() && matrix.app.id == 'vectorcraft' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          swap="$RUNNER_TEMP/vectorcraft-build.swap"
+          if test -f "$swap"; then
+            if swapon --noheadings --raw --show=NAME | grep -Fxq "$swap"; then
+              sudo -n swapoff "$swap"
+            fi
+            sudo -n rm -- "$swap"
+          fi
 
   combine:
     name: Combine app packages
