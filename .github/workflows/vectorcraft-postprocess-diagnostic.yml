@@ -1,0 +1,117 @@
+name: VectorCraft isolated postprocess diagnostic
+on:
+  push:
+    branches: [vectorcraft-postprocess-check-69]
+    paths: [".github/workflows/vectorcraft-postprocess-diagnostic.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  editor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Retrieve verified same-repository raw WASM pair
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "17820180212"
+          run-id: "51697071553"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vectorcraft-raw
+          digest-mismatch: error
+      - name: Retrieve exact shared tools from source run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "17813861376"
+          run-id: "51697071553"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vectorcraft-tools
+          digest-mismatch: error
+      - name: Verify pinned input hashes and tool version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/vectorcraft-raw"
+          echo "df90a01598cd93aa3d3cc0e58067c030bcfc3cec733898c2e559da26725ea404  vectorcraft-web.wasm" | sha256sum -c -
+          echo "20ce7d86db8bdb45258dac647391b802b5ac522399ef77879ccedf85454ba1aa  vectorcraft-plugin-worker.wasm" | sha256sum -c -
+          grep -Fx "source=a4abbdf4af191364c3a5acb661d65843c847ab90" receipt.txt
+          grep -Fx "overlay=eb769075cdcb559f543273654d45d947cb27ef34" receipt.txt
+          chmod 0755 "$RUNNER_TEMP/vectorcraft-tools/bin/wasm-bindgen"
+          "$RUNNER_TEMP/vectorcraft-tools/bin/wasm-bindgen" --version | grep -E '^wasm-bindgen 0\.2\.129($| )'
+          free -h
+          df -h "$RUNNER_TEMP"
+      - name: Run exact editor wasm-bindgen alone with telemetry
+        shell: bash
+        env:
+          RAYON_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/vectorcraft-editor-bindgen"
+          mkdir -p "$out"
+          (
+            while true; do
+              date -u +%FT%TZ
+              awk '/^(MemAvailable|SwapFree):/ {print}' /proc/meminfo
+              ps -C wasm-bindgen -o pid,rss,vsz,etime,pcpu --no-headers || true
+              sleep 5
+            done
+          ) > "$RUNNER_TEMP/editor-memory.log" &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true; wait "$monitor" 2>/dev/null || true' EXIT
+          # Emit telemetry in real time so even a lost runner retains recent measurements.
+          tail -F "$RUNNER_TEMP/editor-memory.log" &
+          tailpid=$!
+          trap 'kill "$monitor" "$tailpid" 2>/dev/null || true; wait "$monitor" "$tailpid" 2>/dev/null || true' EXIT
+          /usr/bin/time -v timeout 45m "$RUNNER_TEMP/vectorcraft-tools/bin/wasm-bindgen" \
+            --target=web "--out-dir=$out" --out-name=vectorcraft-web \
+            "$RUNNER_TEMP/vectorcraft-raw/vectorcraft-web.wasm" --weak-refs --no-typescript
+          test -s "$out/vectorcraft-web.js"
+          test -s "$out/vectorcraft-web_bg.wasm"
+          (cd "$out" && sha256sum vectorcraft-web.js vectorcraft-web_bg.wasm > SHA256SUMS)
+      - name: Preserve actual editor bindgen outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectorcraft-editor-bindgen
+          path: ${{ runner.temp }}/vectorcraft-editor-bindgen/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Install verified Binaryen 133 for editor optimization
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/binaryen-133.tar.gz"
+          dest="$RUNNER_TEMP/vectorcraft-binaryen"
+          mkdir -p "$dest"
+          curl --proto '=https' -fsSL --retry 6 --retry-all-errors --retry-delay 2 \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz" -o "$archive"
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $archive" | sha256sum -c -
+          tar -xzf "$archive" --strip-components=1 -C "$dest"
+          LD_LIBRARY_PATH="$dest/lib" "$dest/bin/wasm-opt" --version | grep -E 'version 133($|[^0-9])'
+      - name: Run exact editor optimizer alone
+        shell: bash
+        env:
+          BINARYEN_CORES: "1"
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/vectorcraft-binaryen"
+          out="$RUNNER_TEMP/vectorcraft-editor-optimized"
+          mkdir -p "$out"
+          LD_LIBRARY_PATH="$dest/lib" /usr/bin/time -v timeout 45m "$dest/bin/wasm-opt" \
+            "--output=$out/vectorcraft-web_bg.wasm" -Oz "$RUNNER_TEMP/vectorcraft-editor-bindgen/vectorcraft-web_bg.wasm"
+          test -s "$out/vectorcraft-web_bg.wasm"
+          (cd "$out" && sha256sum vectorcraft-web_bg.wasm > SHA256SUMS)
+      - name: Preserve actual editor optimizer output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectorcraft-editor-optimized
+          path: ${{ runner.temp }}/vectorcraft-editor-optimized/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save editor memory telemetry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectorcraft-editor-memory
+          path: ${{ runner.temp }}/editor-memory.log
+          if-no-files-found: warn
+          retention-days: 7
