@@ -40,6 +40,22 @@ jobs:
           "$RUNNER_TEMP/vectorcraft-tools/bin/wasm-bindgen" --version | grep -E '^wasm-bindgen 0\.2\.129($| )'
           free -h
           df -h "$RUNNER_TEMP"
+      - name: Add bounded temporary swap on GitHub-hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          swap="$RUNNER_TEMP/vectorcraft-diagnostic.swap"
+          test ! -e "$swap"
+          avail="$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          test "$avail" -ge $((50 * 1024 * 1024 * 1024))
+          sudo -n install -m 0600 /dev/null "$swap"
+          sudo -n fallocate -l 32G "$swap"
+          sudo -n mkswap "$swap"
+          sudo -n swapon "$swap"
+          swapon --show
+          free -h
+
       - name: Run exact editor wasm-bindgen alone with telemetry
         shell: bash
         env:
@@ -115,3 +131,16 @@ jobs:
           path: ${{ runner.temp }}/editor-memory.log
           if-no-files-found: warn
           retention-days: 7
+      - name: Remove only this diagnostic swap file
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          swap="$RUNNER_TEMP/vectorcraft-diagnostic.swap"
+          if test -f "$swap"; then
+            if swapon --noheadings --raw --show=NAME | grep -Fxq "$swap"; then
+              sudo -n swapoff "$swap"
+            fi
+            sudo -n rm -- "$swap"
+          fi
